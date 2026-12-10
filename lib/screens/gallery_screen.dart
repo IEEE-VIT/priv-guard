@@ -28,6 +28,8 @@ class _GalleryScreenState extends State<GalleryScreen>
   final TextEditingController _searchController = TextEditingController();
   bool _sortAscending = true;
   List<Map<String, dynamic>> _displayItems = [];
+  bool _isSelectionMode = false;
+  final Set<String> _selectedItemIds = {};
 
   List<Map<String, dynamic>> _mediaItems = [];
 
@@ -1201,6 +1203,41 @@ class _GalleryScreenState extends State<GalleryScreen>
     );
   }
 
+  String _itemKey(Map<String, dynamic> item) {
+    return item['id']?.toString() ??
+        '${item['title']}_${item['type']}_${item['date']}';
+  }
+
+  void _toggleSelection(Map<String, dynamic> item) {
+    final key = _itemKey(item);
+    setState(() {
+      if (_selectedItemIds.contains(key)) {
+        _selectedItemIds.remove(key);
+      } else {
+        _selectedItemIds.add(key);
+      }
+    });
+  }
+
+  void _scanSelectedItems() {
+    final selected = _displayItems
+        .where((item) => _selectedItemIds.contains(_itemKey(item)))
+        .toList();
+    if (selected.isEmpty) return;
+
+    setState(() {
+      _isSelectionMode = false;
+      _selectedItemIds.clear();
+    });
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ScanAnalysisScreen(mediaItems: selected),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -1267,7 +1304,91 @@ class _GalleryScreenState extends State<GalleryScreen>
           ],
         ),
         centerTitle: true,
+        actions: [
+          if (_displayItems.isNotEmpty)
+            TextButton.icon(
+              onPressed: () {
+                setState(() {
+                  _isSelectionMode = !_isSelectionMode;
+                  if (!_isSelectionMode) {
+                    _selectedItemIds.clear();
+                  }
+                });
+              },
+              icon: Icon(
+                _isSelectionMode ? Icons.close : Icons.checklist,
+                color: Color(0xFF0C7FF2),
+                size: 20,
+              ),
+              label: Text(
+                _isSelectionMode ? 'Cancel' : 'Select',
+                style: TextStyle(
+                  color: Color(0xFF0C7FF2),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+        ],
       ),
+      bottomNavigationBar: _isSelectionMode
+          ? SafeArea(
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.08),
+                      blurRadius: 8,
+                      offset: Offset(0, -2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      '${_selectedItemIds.length} selected',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF334155),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          if (_selectedItemIds.length ==
+                              _displayItems.length) {
+                            _selectedItemIds.clear();
+                          } else {
+                            _selectedItemIds.addAll(
+                              _displayItems.map(_itemKey),
+                            );
+                          }
+                        });
+                      },
+                      child: Text(
+                        _selectedItemIds.length == _displayItems.length
+                            ? 'Clear'
+                            : 'Select All',
+                      ),
+                    ),
+                    Spacer(),
+                    ElevatedButton.icon(
+                      onPressed: _selectedItemIds.isEmpty
+                          ? null
+                          : _scanSelectedItems,
+                      icon: Icon(Icons.scanner, size: 18),
+                      label: Text('Scan (${_selectedItemIds.length})'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Color(0xFF0C7FF2),
+                        foregroundColor: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: Column(
         children: [
           Padding(
@@ -1370,12 +1491,20 @@ class _GalleryScreenState extends State<GalleryScreen>
                       itemCount: _displayItems.length,
                       itemBuilder: (context, index) {
                         final item = _displayItems[index];
+                        final isSelected =
+                            _selectedItemIds.contains(_itemKey(item));
                         return GestureDetector(
-                          onTap: () => _showFullContent(item),
+                          onTap: () => _isSelectionMode
+                              ? _toggleSelection(item)
+                              : _showFullContent(item),
                           onLongPress: () => _onLongPress(item),
                           child: Container(
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(12),
+                              border: _isSelectionMode && isSelected
+                                  ? Border.all(
+                                      color: Color(0xFF0C7FF2), width: 3)
+                                  : null,
                               boxShadow: [
                                 BoxShadow(
                                   color: Colors.black.withOpacity(0.1),

@@ -36,10 +36,16 @@ Future<void> initializePIIDetector() async {
 }
 
 class ScanAnalysisScreen extends StatefulWidget {
-  final Map<String, dynamic> mediaItem;
+  final Map<String, dynamic>? mediaItem;
+  final List<Map<String, dynamic>>? mediaItems;
 
-  const ScanAnalysisScreen({Key? key, required this.mediaItem})
-      : super(key: key);
+  const ScanAnalysisScreen({
+    Key? key,
+    this.mediaItem,
+    this.mediaItems,
+  })  : assert(mediaItem != null || (mediaItems != null && mediaItems.length > 0),
+            'Either mediaItem or non-empty mediaItems must be provided'),
+        super(key: key);
 
   @override
   _ScanAnalysisScreenState createState() => _ScanAnalysisScreenState();
@@ -49,6 +55,17 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
   bool _isScanning = false;
   Map<String, dynamic>? _analysisResult;
   bool _showRisksTab = true;
+
+  List<Map<String, dynamic>> get _items =>
+      widget.mediaItems ?? (widget.mediaItem != null ? [widget.mediaItem!] : []);
+
+  bool get _isMultiScan => _items.length > 1;
+
+  String get _screenTitle => _isMultiScan
+      ? 'Group Scan (${_items.length} posts)'
+      : (_items.isNotEmpty
+          ? (_items.first['title'] ?? 'Privacy Analysis')
+          : 'Privacy Analysis');
 
   @override
   void initState() {
@@ -69,10 +86,65 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
     });
 
     try {
-      final type = widget.mediaItem['type'] ?? 'text';
+      if (_isMultiScan) {
+        if (!_isInitialized) {
+          _setDemoData('text');
+          return;
+        }
+
+        final List<PIIEntity> allEntities = [];
+        final List<Map<String, dynamic>> perPostResults = [];
+
+        for (final item in _items) {
+          final itemType = (item['type'] ?? 'text').toString();
+          String textToAnalyze = '';
+
+          if (itemType == 'text') {
+            textToAnalyze = (item['text'] ?? '').toString();
+          } else if (itemType == 'image') {
+            final caption = (item['caption'] ?? '').toString();
+            String ocrText = '';
+            final encryptedPath = item['encryptedPath'];
+            if (encryptedPath != null) {
+              ocrText = await ImageOcrService.extractTextFromEncryptedImage(
+                  encryptedPath);
+            }
+            textToAnalyze = [caption, ocrText]
+                .where((s) => s.trim().isNotEmpty)
+                .join('\n');
+          }
+
+          final entities = textToAnalyze.trim().isEmpty
+              ? <PIIEntity>[]
+              : await detectPII(textToAnalyze);
+          allEntities.addAll(entities);
+
+          final itemScore = _calculateRiskScore(entities);
+          perPostResults.add({
+            'title': item['title'] ?? 'Untitled',
+            'type': itemType,
+            'riskScore': itemScore,
+            'riskLevel': _getRiskLevel(itemScore),
+            'entityCount': entities.length,
+          });
+        }
+
+        if (!mounted) return;
+        setState(() {
+          _isScanning = false;
+          _analysisResult = _buildAnalysisResult(allEntities)
+            ..['isMultiScan'] = true
+            ..['postCount'] = _items.length
+            ..['perPostResults'] = perPostResults;
+        });
+        return;
+      }
+
+      final item = _items.first;
+      final type = item['type'] ?? 'text';
 
       if (type == 'text') {
-        final text = widget.mediaItem['text'] ?? '';
+        final text = item['text'] ?? '';
 
         if (text.isNotEmpty && _isInitialized) {
           // Run actual PII detection
@@ -91,9 +163,9 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
           // Extract any text baked into the image (IDs, tickets, screenshots,
           // documents, etc.) with on-device OCR, then combine it with the
           // user-provided caption and run the same NER pipeline as text posts.
-          final caption = (widget.mediaItem['caption'] ?? '').toString();
+          final caption = (item['caption'] ?? '').toString();
           String ocrText = '';
-          final encryptedPath = widget.mediaItem['encryptedPath'];
+          final encryptedPath = item['encryptedPath'];
           if (encryptedPath != null) {
             ocrText = await ImageOcrService.extractTextFromEncryptedImage(
                 encryptedPath);
@@ -120,8 +192,121 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
         _setDemoData(type);
       }
     } catch (e, stackTrace) {
-      _setDemoData(widget.mediaItem['type'] ?? 'text');
+      _setDemoData(_items.isNotEmpty ? (_items.first['type'] ?? 'text') : 'text');
     }
+  }
+
+  Widget _buildMultiPostBreakdownCard(
+    List<Map<String, dynamic>> perPostResults,
+    Color primaryColor,
+    Color slate800,
+  ) {
+    return Container(
+      margin: EdgeInsets.all(16),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 4,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.layers_outlined, color: primaryColor, size: 20),
+                SizedBox(width: 8),
+                Text(
+                  'Scanned Posts (${perPostResults.length})',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: slate800,
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: 12),
+            ...perPostResults.map((post) {
+              final score = post['riskScore'] as int? ?? 0;
+              final level = (post['riskLevel'] ?? 'Low').toString();
+              final count = post['entityCount'] as int? ?? 0;
+              final type = (post['type'] ?? 'text').toString();
+              final Color badgeColor = score >= 70
+                  ? Colors.red
+                  : (score >= 40 ? Colors.orange : Colors.green);
+
+              return Container(
+                margin: EdgeInsets.only(bottom: 8),
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      type == 'image' ? Icons.image : Icons.text_fields,
+                      size: 18,
+                      color: primaryColor,
+                    ),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (post['title'] ?? 'Untitled').toString(),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: slate800,
+                              fontSize: 14,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '$count ${count == 1 ? 'entity' : 'entities'} detected',
+                            style: TextStyle(
+                              color: Color(0xFF64748B),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding:
+                          EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: badgeColor.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '$level ($score%)',
+                        style: TextStyle(
+                          color: badgeColor,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ],
+        ),
+      ),
+    );
   }
 
   // Builds the analysis result map from detected PII entities. Shared by the
@@ -531,7 +716,7 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
             onPressed: () => Navigator.pop(context),
           ),
           title: Text(
-            widget.mediaItem['title'] ?? 'Privacy Analysis',
+            _screenTitle,
             style: TextStyle(
               color: slate800,
               fontSize: 18,
@@ -606,7 +791,7 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
-          widget.mediaItem['title'] ?? 'Privacy Analysis',
+          _screenTitle,
           style: TextStyle(
             color: slate800,
             fontSize: 18,
@@ -619,7 +804,15 @@ class _ScanAnalysisScreenState extends State<ScanAnalysisScreen> {
       body: SingleChildScrollView(
         child: Column(
           children: [
-            // Media Preview Container
+            if (_isMultiScan && _analysisResult?['perPostResults'] != null)
+              _buildMultiPostBreakdownCard(
+                _analysisResult!['perPostResults']
+                    as List<Map<String, dynamic>>,
+                primaryColor,
+                slate800,
+              )
+            else if (!_isMultiScan)
+              // Media Preview Container
             Container(
               margin: EdgeInsets.all(16),
               width: double.infinity,
